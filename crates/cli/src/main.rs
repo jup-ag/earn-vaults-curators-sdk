@@ -268,6 +268,9 @@ enum Cmd {
         /// Least shares (base units) to accept; 0 = no bound.
         #[arg(long, default_value_t = 0)]
         min_shares_out: u64,
+        /// Maximum vault entry fee (bps) to accept; defaults to 0.
+        #[arg(long, default_value_t = 0)]
+        max_entry_fee_bps: u16,
     },
     /// RedeemDirect: burn shares and withdraw the base asset atomically.
     RedeemDirect {
@@ -280,9 +283,19 @@ enum Cmd {
         min_out: u64,
     },
     /// ValidateAum: reprice the vault's base and optional other asset into AUM.
+    /// On vaults carrying a required JupiterLend position, pass `--delegate`
+    /// (`vault::PRICE`) or `--earn` (`jupiter_lend::PRICE`) when signing with a
+    /// delegate keypair instead of the curator.
     ValidateAum {
-        #[arg(long)]
+        /// Curator or `PRICE` delegate keypair.
+        #[arg(long, alias = "signer")]
         curator: PathBuf,
+        /// Authenticate `RefreshPrices` with the signer's `vault::PRICE` delegate PDA.
+        #[arg(long, conflicts_with = "earn")]
+        delegate: bool,
+        /// Authenticate `RefreshPrices` with the signer's scoped Jupiter Earn `PRICE` delegate PDA.
+        #[arg(long, conflicts_with = "delegate")]
+        earn: bool,
     },
     /// Sweep a listed asset or written-off sink's idle custody to an existing
     /// token account. Requires zero share supply and zero pending redeems.
@@ -336,6 +349,9 @@ enum Cmd {
         /// Vault-retained fee on settled queued shares in bps (0..=1000; zero disables).
         #[arg(long)]
         queued_redeem_fee_bps: Option<u16>,
+        /// Vault-retained fee on non-bootstrap deposits in bps (0..=1000; zero disables).
+        #[arg(long)]
+        entry_fee_bps: Option<u16>,
         /// Onboard a NEW asset row: the mint address. Stales the cached AUM —
         /// create the custody ATA, refresh the price, and validate-aum before
         /// the vault flows again.
@@ -516,8 +532,10 @@ enum Cmd {
     /// (management + performance, split into curator and protocol components)
     /// as shares.
     /// NAV-neutral and timing-irrelevant (fees accrue as integrals folded at
-    /// every flow), so run it whenever. Bundles `RefreshPrices` + `ValidateAum`:
-    /// fees mint at NAV, so AUM must be validated in the same slot.
+    /// every flow), so run it whenever. Bundles `RefreshPrices` + `ValidateAum`
+    /// on permissionless vaults, or `ValidateAum` against keeper-cached prices
+    /// on vaults carrying a required JupiterLend position: fees mint at NAV, so
+    /// AUM must be validated in the same slot.
     /// The program lazily creates both fee PDAs.
     Crystallize {
         /// Any keypair — pays the tx fee and rent for new fee PDAs.
@@ -1176,38 +1194,48 @@ fn validate_aum_ix(st: &State, url: &str) -> Result<Instruction> {
     .into_instruction())
 }
 
-/// `RefreshPrices` + `ValidateAum` for the state file's rows. The refresh
-/// carries Pyth and OCR2 accounts. Data Streams requires a DON report.
-fn validate_ixs(st: &State, url: &str, user: Address) -> Result<Vec<Instruction>> {
-    let validate = validate_aum_ix(st, url)?;
-    let price_updates = st.oracles()?;
-    Ok(vec![
-        RefreshPrices {
-            vault: addr(&st.vault)?,
-            user,
-            price_updates,
-            chainlink: None,
-        }
-        .into_instruction()
-        .map_err(|e| anyhow!("{e}"))?,
-        validate,
-    ])
+#[derive(Clone, Copy)]
+enum RefreshAuth {
+    None,
+    VaultPrice,
+    EarnPrice,
 }
 
-/// Use the keeper's cached prices for direct share flows on vaults with
-/// required JupiterLend positions. A refresh could put the prices ahead of
-/// the keeper's marks and cause settlement to fail (GA-54).
+/// `RefreshPrices` + `ValidateAum` for the state file's rows. The refresh
+/// carries Pyth and OCR2 accounts. Data Streams requires a DON report.
+fn validate_ixs(
+    st: &State,
+    url: &str,
+    user: Address,
+    auth: RefreshAuth,
+) -> Result<Vec<Instruction>> {
+    let validate = validate_aum_ix(st, url)?;
+    let refresh = RefreshPrices {
+        vault: addr(&st.vault)?,
+        user,
+        price_updates: st.oracles()?,
+        chainlink: None,
+    };
+    let refresh_ix = match auth {
+        RefreshAuth::None => refresh.into_instruction(),
+        RefreshAuth::VaultPrice => refresh.into_delegate_instruction(),
+        RefreshAuth::EarnPrice => refresh.into_earn_delegate_instruction(),
+    }
+    .map_err(|e| anyhow!("{e}"))?;
+    Ok(vec![refresh_ix, validate])
+}
+
+/// Use the keeper's cached prices for permissionless callers (`subscribe`,
+/// `redeem-direct`, `crystallize`) on vaults with required JupiterLend
+/// positions. There `RefreshPrices` is curator/delegate-only, and a refresh
+/// could put prices ahead of the keeper's marks (GA-54).
 fn direct_validate_ixs(st: &State, url: &str, user: Address) -> Result<Vec<Instruction>> {
     let data = fetch_vault_data(url, &addr(&st.vault)?)?;
     let vault = <Vault as StateAccount>::read(&data).map_err(|e| anyhow!("decode vault: {e:?}"))?;
-    let keeper_marked = vault
-        .positions
-        .iter()
-        .any(|p| p.enabled() && p.required_in_aum() && p.protocol == Protocol::JupiterLend as u8);
-    if keeper_marked {
+    if vault.requires_delegate_price_refresh() {
         return Ok(vec![validate_aum_ix(st, url)?]);
     }
-    let ixs = validate_ixs(st, url, user)?;
+    let ixs = validate_ixs(st, url, user, RefreshAuth::None)?;
     wait_fresh_oracles(url, &st.oracles()?)?;
     Ok(ixs)
 }
@@ -1592,6 +1620,7 @@ fn run_subscribe(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
         user,
         amount,
         min_shares_out,
+        max_entry_fee_bps,
     } = command
     else {
         unreachable!("dispatch passed the wrong command to run_subscribe")
@@ -1624,6 +1653,7 @@ fn run_subscribe(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
         base_token_program,
         amount,
         min_shares_out,
+        max_entry_fee_bps,
     }
     .into_instruction();
     let ixs = [direct_validate_ixs(&st, url, user_pk)?, vec![ix]].concat();
@@ -1683,16 +1713,28 @@ fn run_redeem_direct(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
 }
 
 fn run_validate_aum(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
-    let Cmd::ValidateAum { curator } = command else {
+    let Cmd::ValidateAum {
+        curator,
+        delegate,
+        earn,
+    } = command
+    else {
         unreachable!("dispatch passed the wrong command to run_validate_aum")
     };
     let url = ctx.url;
 
     let st = load_state(ctx.state_path)?;
     let curator_kp = load_kp(&curator)?;
+    let auth = if earn {
+        RefreshAuth::EarnPrice
+    } else if delegate {
+        RefreshAuth::VaultPrice
+    } else {
+        RefreshAuth::None
+    };
     // One custody account per PRICE_IN_AUM asset in slot order, and the
     // paired refresh carries the prices they are valued at.
-    let ixs = validate_ixs(&st, url, curator_kp.pubkey())?;
+    let ixs = validate_ixs(&st, url, curator_kp.pubkey(), auth)?;
     println!(
         "aum validated ({})",
         send_opts(url, &ixs, &[&curator_kp], &[], false)?
@@ -1738,6 +1780,7 @@ fn run_update_vault(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
         performance_fee_bps,
         instant_redeem_fee_bps,
         queued_redeem_fee_bps,
+        entry_fee_bps,
         add_asset_mint,
         add_asset_feed_id,
         add_asset_oracle,
@@ -1915,6 +1958,7 @@ fn run_update_vault(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
         performance_fee_bps,
         instant_redeem_fee_bps,
         queued_redeem_fee_bps,
+        entry_fee_bps,
         asset_update: asset_index.map(|index| AssetUpdateFields {
             report_decimals: asset_report_decimals,
             quote_oracle: asset_quote_oracle,
@@ -2005,11 +2049,11 @@ fn run_crystallize(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
     }
     .into_instruction();
     // The fee shares price off `Vault.aum`, gated at 60s — carry our own
-    // refresh + validate rather than racing the keeper's cycle, same as
-    // `subscribe`. The program creates missing fee PDAs with this signer as
-    // payer, so off-chain callers do not have to provision destinations.
-    wait_fresh_oracles(url, &st.oracles()?)?;
-    let ixs = [validate_ixs(&st, url, signer_pk)?, vec![ix]].concat();
+    // refresh + validate on permissionless vaults, or validate against the
+    // keeper's cached prices on JupiterLend vaults. The program creates missing
+    // fee PDAs with this signer as payer, so off-chain callers do not have to
+    // provision destinations.
+    let ixs = [direct_validate_ixs(&st, url, signer_pk)?, vec![ix]].concat();
     println!(
         "fees crystallized ({})",
         send_opts(url, &ixs, &[&signer_kp], &[], true)?
@@ -2143,9 +2187,19 @@ fn run_fulfill_redeem(ctx: CommandContext<'_>, command: Cmd) -> Result<()> {
 
     let st = load_state(ctx.state_path)?;
     let curator_kp = load_kp(&curator)?;
-    // First fill requires now == vault.last_priced_at, so reprice the AUM
-    // in the same tx (same Clock) before fulfilling.
-    let validate = validate_ixs(&st, url, curator_kp.pubkey())?;
+    // First fill requires now == vault.last_priced_at, so validate AUM in the
+    // same tx (same Clock) before fulfilling. On a JupiterLend vault, only the
+    // curator refreshes here; a FULFILL delegate validates against the keeper's
+    // cached prices instead of requiring PRICE authority.
+    let mut validate = validate_ixs(&st, url, curator_kp.pubkey(), RefreshAuth::None)?;
+    let snapshot = fetch_snapshot(url, addr(&st.vault)?, None)?;
+    let keeper_marked = snapshot
+        .positions
+        .iter()
+        .any(|p| p.required_in_aum && p.protocol == Protocol::JupiterLend as u8);
+    if keeper_marked && curator_kp.pubkey() != snapshot.curator {
+        validate.remove(0);
+    }
     // Which redeemer to settle is a real input, not derivable — but an
     // empty `st.user` (no `init-accounts` on this state file) would
     // otherwise surface as `bad address :`.
@@ -3177,6 +3231,8 @@ mod tests {
             "50",
             "--queued-redeem-fee-bps",
             "75",
+            "--entry-fee-bps",
+            "15",
             "--max-aum",
             "250000000000",
             "--retire-debt",
@@ -3198,6 +3254,7 @@ mod tests {
             performance_fee_bps,
             instant_redeem_fee_bps,
             queued_redeem_fee_bps,
+            entry_fee_bps,
             max_aum,
             retire_debt,
             ..
@@ -3206,6 +3263,7 @@ mod tests {
             panic!("parsed the wrong command")
         };
         assert_eq!(max_aum, Some(250_000_000_000));
+        assert_eq!(entry_fee_bps, Some(15));
         assert_eq!(asset_index, Some(2));
         assert_eq!(max_deposit, Some(100));
         assert_eq!(asset_deployed, Some(0));
@@ -3221,5 +3279,52 @@ mod tests {
         assert_eq!(instant_redeem_fee_bps, Some(50));
         assert_eq!(queued_redeem_fee_bps, Some(75));
         assert_eq!(retire_debt, Some(0));
+    }
+
+    #[test]
+    fn validate_aum_cli_accepts_delegate_or_earn_refresh_flags() {
+        let cli = Cli::try_parse_from([
+            "earn-vaults",
+            "validate-aum",
+            "--signer",
+            "/tmp/keeper.json",
+            "--delegate",
+        ])
+        .unwrap();
+        let Cmd::ValidateAum {
+            curator,
+            delegate,
+            earn,
+        } = cli.cmd
+        else {
+            panic!("parsed the wrong command")
+        };
+        assert_eq!(curator, PathBuf::from("/tmp/keeper.json"));
+        assert!(delegate && !earn);
+
+        let cli = Cli::try_parse_from([
+            "earn-vaults",
+            "validate-aum",
+            "--curator",
+            "/tmp/keeper.json",
+            "--earn",
+        ])
+        .unwrap();
+        let Cmd::ValidateAum { delegate, earn, .. } = cli.cmd else {
+            panic!("parsed the wrong command")
+        };
+        assert!(!delegate && earn);
+
+        assert!(
+            Cli::try_parse_from([
+                "earn-vaults",
+                "validate-aum",
+                "--curator",
+                "/tmp/keeper.json",
+                "--delegate",
+                "--earn",
+            ])
+            .is_err()
+        );
     }
 }

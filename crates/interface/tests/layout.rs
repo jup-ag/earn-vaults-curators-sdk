@@ -66,8 +66,8 @@ fn unaligned_accounts_preserve_pinned_field_offsets() {
     assert!(Vault::read(&bytes.0[1..]).is_err());
 }
 
-/// `max_aum` is carved from the front of the old 56-byte reserved tail, so an
-/// account written before the field existed reads it as zero (no cap).
+/// `max_aum` and `entry_fee_bps` are carved from the front of the old 56-byte
+/// reserved tail, so pre-upgrade accounts read both as zero.
 #[test]
 fn pre_max_aum_accounts_decode_as_uncapped() {
     const OLD_RESERVED: usize = 1 + 2_277;
@@ -79,22 +79,27 @@ fn pre_max_aum_accounts_decode_as_uncapped() {
 
     let vault = Vault::read_mut(&mut bytes).unwrap();
     assert_eq!(vault.max_aum.get(), 0);
+    assert_eq!(vault.entry_fee_bps.get(), 0);
     assert_eq!(vault.require_aum_headroom(u64::MAX), Ok(()));
     assert_eq!(vault.queued_redeem_fee_bps.get(), 0xaaaa);
 
-    // Writing it touches only the first eight formerly reserved bytes.
+    // Writing both touches only the first ten formerly reserved bytes.
     vault.max_aum = U64::new(u64::MAX);
+    vault.entry_fee_bps = 125u16.into();
     assert_eq!(bytes[..OLD_RESERVED], old[..OLD_RESERVED]);
     assert_eq!(bytes[OLD_RESERVED..OLD_RESERVED + 8], [0xff; 8]);
-    assert_eq!(bytes[OLD_RESERVED + 8..], [0; 48]);
+    assert_eq!(
+        bytes[OLD_RESERVED + 8..OLD_RESERVED + 10],
+        125u16.to_le_bytes()
+    );
+    assert_eq!(bytes[OLD_RESERVED + 10..], [0; 46]);
 }
 
-/// Instruction args are fixed-size borrows: an encoding without the appended
-/// `max_aum` is rejected, so InitializeVault / UpdateVault clients must be
-/// rebuilt with the program. Trailing bytes are tolerated, so those clients
-/// can switch first.
+/// `InitializeVaultArgs` stays wire-compatible with `main`; `UpdateVaultArgs`
+/// appends `entry_fee_bps`, and `SubscribeDirect` accepts both 17-byte legacy
+/// payloads (0-bps fee cap) and 19-byte payloads with `max_entry_fee_bps`.
 #[test]
-fn max_aum_args_are_appended_and_required() {
+fn entry_fee_args_are_appended_and_required() {
     let init = [0u8; 1 + size_of::<InitializeVaultArgs>() + 8];
     let len = init.len() - 8;
     assert_eq!(
@@ -105,16 +110,50 @@ fn max_aum_args_are_appended_and_required() {
     assert!(VaultInstruction::deserialize(&init[..len - 8]).is_err());
     assert!(VaultInstruction::deserialize(&init).is_ok());
 
-    let mut update = [0u8; 1 + size_of::<UpdateVaultArgs>() + 9];
+    let mut update = [0u8; 1 + size_of::<UpdateVaultArgs>() + 3];
     update[0] = 1;
-    let len = update.len() - 9;
+    let len = update.len() - 3;
     assert_eq!(
-        core::mem::offset_of!(UpdateVaultArgs, max_aum),
-        size_of::<UpdateVaultArgs>() - 9
+        core::mem::offset_of!(UpdateVaultArgs, entry_fee_bps),
+        size_of::<UpdateVaultArgs>() - 3
     );
     assert!(VaultInstruction::deserialize(&update[..len]).is_ok());
-    assert!(VaultInstruction::deserialize(&update[..len - 9]).is_err());
+    assert!(VaultInstruction::deserialize(&update[..len - 3]).is_err());
     assert!(VaultInstruction::deserialize(&update).is_ok());
+
+    let mut direct = [0u8; 19];
+    direct[0] = 16;
+    direct[17..19].copy_from_slice(&250u16.to_le_bytes());
+    match VaultInstruction::deserialize(&direct).unwrap() {
+        VaultInstruction::SubscribeDirect {
+            max_entry_fee_bps, ..
+        } => assert_eq!(max_entry_fee_bps.get(), 250),
+        _ => panic!("wrong variant"),
+    }
+    match VaultInstruction::deserialize(&direct[..17]).unwrap() {
+        VaultInstruction::SubscribeDirect {
+            max_entry_fee_bps, ..
+        } => assert_eq!(max_entry_fee_bps.get(), 0),
+        _ => panic!("wrong variant"),
+    }
+    assert!(VaultInstruction::deserialize(&direct[..18]).is_err());
+
+    let mut queued = [0u8; 27];
+    queued[0] = 3;
+    queued[25..27].copy_from_slice(&125u16.to_le_bytes());
+    match VaultInstruction::deserialize(&queued).unwrap() {
+        VaultInstruction::Subscribe {
+            max_entry_fee_bps, ..
+        } => assert_eq!(max_entry_fee_bps.get(), 125),
+        _ => panic!("wrong variant"),
+    }
+    match VaultInstruction::deserialize(&queued[..25]).unwrap() {
+        VaultInstruction::Subscribe {
+            max_entry_fee_bps, ..
+        } => assert_eq!(max_entry_fee_bps.get(), 0),
+        _ => panic!("wrong variant"),
+    }
+    assert!(VaultInstruction::deserialize(&queued[..26]).is_err());
 }
 
 #[test]
@@ -189,6 +228,7 @@ fn borrowed_instructions_validate_active_fixed_fields() {
         core::mem::offset_of!(UpdateVaultArgs, max_aum_staleness_seconds),
         core::mem::offset_of!(UpdateVaultArgs, queued_redeem_fee_bps),
         core::mem::offset_of!(UpdateVaultArgs, max_aum),
+        core::mem::offset_of!(UpdateVaultArgs, entry_fee_bps),
     ] {
         update[1 + offset] = 2;
         assert!(VaultInstruction::deserialize(&update).is_err());

@@ -49,6 +49,8 @@ pub struct UpdateVault {
     pub instant_redeem_fee_bps: Option<u16>,
     /// Vault-retained fee at queued settlement, 0..=1,000 bps; Some(0) disables it.
     pub queued_redeem_fee_bps: Option<u16>,
+    /// Vault-retained fee on non-bootstrap deposits, 0..=1,000 bps; Some(0) disables it.
+    pub entry_fee_bps: Option<u16>,
     pub asset_update: Option<AssetUpdateFields>,
     pub position_update: Option<PositionUpdateFields>,
     /// Transient liability cap in numéraire micro-units.
@@ -238,6 +240,7 @@ impl UpdateVault {
             performance_fee_bps: pod_opt(self.performance_fee_bps),
             instant_redeem_fee_bps: pod_opt(self.instant_redeem_fee_bps),
             queued_redeem_fee_bps: pod_opt(self.queued_redeem_fee_bps),
+            entry_fee_bps: pod_opt(self.entry_fee_bps),
             asset: pod_opt(self.asset_update.as_ref().map(|a| a.to_wire())),
             position: pod_opt(self.position_update.as_ref().map(|p| p.to_wire())),
             max_flash_liability: pod_opt(self.max_flash_liability),
@@ -316,6 +319,7 @@ mod tests {
             performance_fee_bps: Some(200),
             instant_redeem_fee_bps: Some(u16::MAX),
             queued_redeem_fee_bps: Some(75),
+            entry_fee_bps: Some(15),
             asset_update: Some(AssetUpdateFields {
                 index: 2,
                 oracle: Some(address(4)),
@@ -373,6 +377,7 @@ mod tests {
 
         assert_eq!(args.max_aum_staleness_seconds.get().unwrap().get(), 900);
         assert_eq!(args.queued_redeem_fee_bps.get().unwrap().get(), 75);
+        assert_eq!(args.entry_fee_bps.get().unwrap().get(), 15);
         assert_eq!(args.max_aum.get().unwrap().get(), 7_000_000);
         assert_eq!(args.paused.get(), Some(4));
         assert_eq!(args.timelock_delay.get().map(|value| value.get()), Some(0));

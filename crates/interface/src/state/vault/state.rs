@@ -2,7 +2,7 @@ use {
     crate::{
         check_account_layout,
         constants::{
-            BOOTSTRAP_HWM_NAV, MAX_DRIFT_BPS, MAX_LIQ_SLIPPAGE_PER_WINDOW_BPS,
+            BOOTSTRAP_HWM_NAV, MAX_DRIFT_BPS, MAX_ENTRY_FEE_BPS, MAX_LIQ_SLIPPAGE_PER_WINDOW_BPS,
             MAX_STALENESS_SECONDS, MAX_SWAP_SLIPPAGE_PER_WINDOW_BPS, NAV_SCALE,
             PROTOCOL_MANAGEMENT_FEE_BPS, PROTOCOL_PERFORMANCE_FEE_BPS, SECONDS_PER_YEAR,
             SWAP_SLIPPAGE_WINDOW_SECONDS, drift_budget,
@@ -143,8 +143,11 @@ pub struct Vault {
     /// `max_deposit`, because every pre-existing account reads zero here.
     #[codama(type = number(u64))]
     pub max_aum: U64,
+    /// Vault-retained fee on non-bootstrap deposits in bps (0 = disabled, max `MAX_ENTRY_FEE_BPS`).
+    #[codama(type = number(u16))]
+    pub entry_fee_bps: U16,
     /// Zero-initialised room for future fields.
-    _reserved: [u8; 48],
+    _reserved: [u8; 46],
 }
 
 /// Fee assets removed from the vault's accrued liabilities by one
@@ -266,6 +269,36 @@ impl Vault {
         self.positions
             .iter()
             .any(|p| p.protocol == protocol as u8 && p.enabled() && p.lender_only())
+    }
+
+    /// Whether `RefreshPrices` requires the curator or a `PRICE` delegate.
+    ///
+    /// Direct share flows refuse to settle while a required `JupiterLend` mark
+    /// predates `prices_changed_at` (GA-54). Leaving `RefreshPrices` open on
+    /// such a vault lets anyone advance `prices_changed_at` and stall direct
+    /// flows until the keeper re-marks.
+    #[inline]
+    pub fn requires_delegate_price_refresh(&self) -> bool {
+        self.positions
+            .iter()
+            .any(|p| p.required_in_aum() && p.protocol == Protocol::JupiterLend as u8)
+    }
+
+    /// Whether a scoped `jupiter_lend::PRICE` delegate on `JupiterEarn::PROGRAM_ID`
+    /// may refresh prices for this vault: every required `JupiterLend` slot must
+    /// be enabled, lender-only (Earn-only), and non-debt, matching `price_opaque`.
+    #[inline]
+    pub fn has_earn_only_price_refresh(&self) -> bool {
+        let mut found = false;
+        for p in &self.positions {
+            if p.required_in_aum() && p.protocol == Protocol::JupiterLend as u8 {
+                if !p.enabled() || !p.lender_only() || p.debt() {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
     }
 
     #[inline]
@@ -776,6 +809,30 @@ impl Vault {
         )
     }
 
+    /// Entry fee clamped to [`MAX_ENTRY_FEE_BPS`] on read.
+    #[inline]
+    pub fn effective_entry_fee_bps(&self) -> u16 {
+        self.entry_fee_bps.get().min(MAX_ENTRY_FEE_BPS)
+    }
+
+    /// Require every enabled exit path to charge at least `entry_fee_bps`,
+    /// preventing single-deposit entry-fee capture front-runs.
+    #[inline]
+    pub fn require_entry_fee_safe(&self) -> Result<(), ProgramError> {
+        let entry = self.entry_fee_bps.get();
+        if entry == 0 {
+            return Ok(());
+        }
+        if entry > self.queued_redeem_fee_bps.get() {
+            return Err(ProgramError::InvalidArgument);
+        }
+        let instant = self.instant_redeem_fee_bps.get();
+        if instant != u16::MAX && entry > instant {
+            return Err(ProgramError::InvalidArgument);
+        }
+        Ok(())
+    }
+
     /// Refuse instant redemption when permissioned opaque marks can move NAV by
     /// more than its exit fee can absorb. This is a runtime gate, not only a
     /// configuration check: old vaults and newly occupied sink slots must fail
@@ -784,8 +841,9 @@ impl Vault {
     ///
     /// Bounds the total mark-up that distinct opaque NAV inputs can compose
     /// around `validate_aum` in one transaction. Each mark's cap is based on the
-    /// then-current AUM, so capacities compound rather than merely add. This is
-    /// deliberately not described as protection for fee-free queued exits.
+    /// then-current AUM, so capacities compound rather than merely add. This
+    /// guards instant exits only; queued exits rely on `timelock_delay`,
+    /// `queued_redeem_fee_bps`, and keeper review rather than this gate.
     ///
     /// The fee cushions one exit, not one holder. It is retained for the
     /// remaining shares, so a redeemer recovers whatever its own remaining
@@ -804,7 +862,8 @@ impl Vault {
         let unsafe_direct = || ProgramError::from(VaultError::InstantRedeemDisabled);
 
         // A disabled instant exit is safe regardless of the strategy's mark
-        // shape; queued issuance is protected separately by entry headroom.
+        // shape; deposits separately reserve sink and confidence headroom and
+        // apply any curator-configured `entry_fee_bps`.
         if fee_bps == u16::MAX {
             return Ok(());
         }
@@ -958,7 +1017,8 @@ const _: () = assert!(core::mem::offset_of!(Vault, queued_redeem_fee_bps) == 2_2
 const _: () = assert!(core::mem::offset_of!(Vault, prices_changed_at) == 2_205);
 const _: () = assert!(core::mem::offset_of!(Vault, composed_precision) == 2_213);
 const _: () = assert!(core::mem::offset_of!(Vault, max_aum) == 2_277);
-const _: () = assert!(core::mem::offset_of!(Vault, _reserved) == 2_285);
+const _: () = assert!(core::mem::offset_of!(Vault, entry_fee_bps) == 2_285);
+const _: () = assert!(core::mem::offset_of!(Vault, _reserved) == 2_287);
 const _: () = assert!(core::mem::size_of::<AssetConfig>() == 181);
 const _: () = assert!(core::mem::offset_of!(Vault, management_fee_bps) == 106);
 const _: () = assert!(core::mem::offset_of!(Vault, performance_fee_bps) == 2_159);
@@ -2269,5 +2329,48 @@ mod tests {
         debt.instant_redeem_fee_bps = U16::from(u16::MAX);
         assert!(manual.require_instant_mark_fee_safe().is_ok());
         assert!(debt.require_instant_mark_fee_safe().is_ok());
+    }
+
+    #[test]
+    fn delegate_price_refresh_gates_required_jupiter_lend_only() {
+        use crate::state::POSITION_FLAG_LENDER_ONLY;
+
+        let mut v: Vault = unsafe { core::mem::zeroed() };
+        assert!(!v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
+
+        // Non-JupiterLend required positions keep permissionless refresh.
+        v.positions[0].protocol = Protocol::Offerbook as u8;
+        v.positions[0].flags = POSITION_FLAG_ENABLED | POSITION_FLAG_REQUIRED_IN_AUM;
+        assert!(!v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
+
+        // An enabled but non-required JupiterLend slot does not gate refresh.
+        v.positions[1].protocol = Protocol::JupiterLend as u8;
+        v.positions[1].flags = POSITION_FLAG_ENABLED | POSITION_FLAG_LENDER_ONLY;
+        assert!(!v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
+
+        // Required Fluid (non-lender-only) JupiterLend gates refresh, and
+        // refuses scoped Earn-only PRICE grants.
+        v.positions[1].flags = POSITION_FLAG_ENABLED | POSITION_FLAG_REQUIRED_IN_AUM;
+        assert!(v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
+
+        // Required Earn-only JupiterLend gates refresh and accepts scoped
+        // Earn PRICE grants.
+        v.positions[1].flags =
+            POSITION_FLAG_ENABLED | POSITION_FLAG_REQUIRED_IN_AUM | POSITION_FLAG_LENDER_ONLY;
+        assert!(v.requires_delegate_price_refresh());
+        assert!(v.has_earn_only_price_refresh());
+
+        // Debt or disabled required JupiterLend refuses scoped Earn PRICE grants.
+        v.positions[1].flags |= POSITION_FLAG_DEBT;
+        assert!(v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
+
+        v.positions[1].flags = POSITION_FLAG_REQUIRED_IN_AUM | POSITION_FLAG_LENDER_ONLY;
+        assert!(v.requires_delegate_price_refresh());
+        assert!(!v.has_earn_only_price_refresh());
     }
 }

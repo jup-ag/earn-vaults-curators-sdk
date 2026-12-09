@@ -1,5 +1,5 @@
 use {
-    crate::{check_account_layout, state::Account},
+    crate::{check_account_layout, constants::MAX_ENTRY_FEE_BPS, state::Account},
     codama_macros::CodamaAccount,
     solana_address::Address,
     solana_program_error::ProgramError,
@@ -58,7 +58,7 @@ pub struct Escrow {
     /// Minimum shares for a deposit; minimum tokens for the original redeem.
     #[codama(type = number(u64))]
     pub min_out: U64,
-    /// Fixed denominator for redeem partial fills; zero for deposits and migrated requests.
+    /// Fixed denominator for redeem partial fills; entry-fee cap (bps) for queued subscribes.
     #[codama(type = number(u64))]
     pub original_shares: U64,
     /// User-selected redemption token; zero for deposits and migrated requests.
@@ -73,6 +73,20 @@ impl Account for Escrow {
 check_account_layout!(Escrow);
 
 impl Escrow {
+    /// Store the entry-fee cap (bps) for a queued subscribe in `original_shares`.
+    #[inline]
+    pub fn set_subscribe_fee_cap(&mut self, fee_bps: u16) {
+        self.original_shares = U64::from(u64::from(fee_bps.min(MAX_ENTRY_FEE_BPS)));
+    }
+
+    /// Entry-fee cap (bps) pinned at enqueue (0 for pre-upgrade or out-of-range escrows).
+    #[inline]
+    pub fn subscribe_fee_cap_bps(&self) -> u16 {
+        u16::try_from(self.original_shares.get())
+            .unwrap_or(0)
+            .min(MAX_ENTRY_FEE_BPS)
+    }
+
     /// Read either complete layout without accepting a truncated protection tail.
     pub fn read_header(data: &[u8]) -> Result<&LegacyEscrow, ProgramError> {
         if data.first() != Some(&Self::DISCRIMINATOR)
@@ -110,5 +124,17 @@ mod tests {
         }
         data[0] = 5;
         assert!(Escrow::read_header(&data[..Escrow::LEN]).is_err());
+    }
+
+    #[test]
+    fn subscribe_fee_cap_fails_closed_on_out_of_range() {
+        let mut escrow: Escrow = unsafe { core::mem::zeroed() };
+        assert_eq!(escrow.subscribe_fee_cap_bps(), 0);
+        escrow.set_subscribe_fee_cap(250);
+        assert_eq!(escrow.subscribe_fee_cap_bps(), 250);
+        escrow.original_shares = U64::from(u64::from(u16::MAX) + 1);
+        assert_eq!(escrow.subscribe_fee_cap_bps(), 0);
+        escrow.original_shares = U64::from(u64::MAX);
+        assert_eq!(escrow.subscribe_fee_cap_bps(), 0);
     }
 }

@@ -390,6 +390,7 @@ pub struct VaultSnapshot {
     /// `u16::MAX` = instant redeem disabled.
     pub instant_redeem_fee_bps: u16,
     pub queued_redeem_fee_bps: u16,
+    pub entry_fee_bps: u16,
     pub share_mint: Address,
     pub authority: Address,
     pub share_supply: u64,
@@ -532,6 +533,7 @@ pub fn fetch_snapshot(url: &str, vault: Address, user: Option<Address>) -> Resul
         performance_fee_bps: vs.performance_fee_bps.get(),
         instant_redeem_fee_bps: vs.instant_redeem_fee_bps.get(),
         queued_redeem_fee_bps: vs.queued_redeem_fee_bps.get(),
+        entry_fee_bps: vs.entry_fee_bps.get(),
         share_mint,
         authority,
         share_supply,

@@ -43,8 +43,8 @@ pub struct AssetConfig {
     pub report_decimals: u8,
     #[codama(type = number(u16))]
     pub max_confidence_bps: U16,
-    /// Hand-priced row's delegate drift cap per window, 1..=200 bps.
-    /// Defaults to 200; also bounds the manual-price entry reserve.
+    /// Hand-priced row's delegate drift cap per window, 1..=200 bps (defaults
+    /// to 200). Bounds delegate `PriceOpaque` moves on this row.
     #[codama(type = number(u16))]
     pub max_drift_bps: U16,
     #[codama(type = number(u64))]

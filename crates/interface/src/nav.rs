@@ -4,7 +4,9 @@
 //! a donation attack cost ~`VS`× the target.
 
 use crate::{
-    constants::{MAX_ENTRY_PREMIUM_BPS, NAV_SCALE, VIRTUAL_ASSETS, VIRTUAL_SHARES},
+    constants::{
+        MAX_ENTRY_FEE_BPS, MAX_ENTRY_PREMIUM_BPS, NAV_SCALE, VIRTUAL_ASSETS, VIRTUAL_SHARES,
+    },
     errors::VaultError,
 };
 
@@ -33,6 +35,18 @@ pub fn deposit_pricing_aum(aum: u64, headroom: u64, deposit: u64) -> Result<u64,
         return Err(VaultError::EntryPremiumExceeded);
     }
     Ok(entry_aum)
+}
+
+/// Vault-retained entry fee (`floor(deposit · fee_bps / 10_000)`), clamped to [`MAX_ENTRY_FEE_BPS`].
+#[inline]
+pub fn entry_fee_numeraire(deposit: u64, fee_bps: u16) -> u64 {
+    ((u128::from(deposit) * u128::from(fee_bps.min(MAX_ENTRY_FEE_BPS))) / 10_000) as u64
+}
+
+/// Deposit priced into shares after deducting [`entry_fee_numeraire`].
+#[inline]
+pub fn net_deposit_after_fee(deposit: u64, fee_bps: u16) -> u64 {
+    deposit - entry_fee_numeraire(deposit, fee_bps)
 }
 
 /// `shares = deposit · (supply + VS) / (aum + VA)`.
@@ -216,6 +230,28 @@ mod tests {
             );
         }
         assert!(admitted > 20_000, "sweep admitted only {admitted}");
+    }
+
+    #[test]
+    fn entry_fee_bounds_and_rounding() {
+        assert_eq!(entry_fee_numeraire(1_000_000, 0), 0);
+        assert_eq!(entry_fee_numeraire(1_000_000, 25), 2_500);
+        assert_eq!(entry_fee_numeraire(1_000_000, 1_000), 100_000);
+        assert_eq!(net_deposit_after_fee(1_000_000, 0), 1_000_000);
+        assert_eq!(net_deposit_after_fee(1_000_000, 25), 997_500);
+        assert_eq!(net_deposit_after_fee(1_000_000, 1_000), 900_000);
+        // Sub-unit fees floor to zero, matching exit fee rounding.
+        assert_eq!(net_deposit_after_fee(99, 100), 99);
+        assert_eq!(net_deposit_after_fee(100, 100), 99);
+        assert_eq!(net_deposit_after_fee(0, 1_000), 0);
+        assert_eq!(net_deposit_after_fee(u64::MAX, 0), u64::MAX);
+        // Reads clamp above MAX_ENTRY_FEE_BPS (1,000 bps) as defense-in-depth.
+        assert_eq!(entry_fee_numeraire(1_000_000, 5_000), 100_000);
+        assert_eq!(entry_fee_numeraire(1_000_000, u16::MAX), 100_000);
+        assert_eq!(
+            entry_fee_numeraire(u64::MAX, u16::MAX),
+            entry_fee_numeraire(u64::MAX, MAX_ENTRY_FEE_BPS)
+        );
     }
 
     #[test]

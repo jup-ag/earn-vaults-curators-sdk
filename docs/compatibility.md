@@ -1,6 +1,45 @@
 # Compatibility notes
 
-Synced with earn vault program commit `b0fff7bce39b37641bbfd55b7329aa38fa7f46b8`.
+Synced with earn vault program commit `0e50b5360177695b41bd213eb8f44a04de96b410`.
+
+## Unreleased program 0.2.1 (`0e50b53`)
+
+This SDK targets the upcoming 0.2.1 upgrade; mainnet still runs 0.2.0
+(`b0fff7b`). Its new payloads and delegate refresh layout need the upgraded
+program. Rebuild clients for `UpdateVault`, `SubscribeDirect` and queued `Subscribe`,
+and event decoders for `Deposited` and `SubscribeFulfilled`.
+
+- `UpdateVaultArgs` appends a 3-byte fixed `Option<u16>` `entry_fee_bps`
+  (0..=1,000; `Some(0)` disables). `InitializeVaultArgs` is unchanged. The
+  program requires `queued_redeem_fee_bps >= entry_fee_bps` and, when instant
+  redemption is enabled, `instant_redeem_fee_bps >= entry_fee_bps`. Older
+  programs ignore trailing `UpdateVault` bytes, so set the fee only after the
+  upgrade. Pause `Subscribe` first if a vault needs a nonzero fee across it.
+- `Vault.entry_fee_bps` takes two reserved bytes at struct offset 2,285 (account
+  byte 2,286, after the discriminator). The account
+  stays 2,334 bytes and existing vaults read zero without migration. The fee is
+  retained in the vault and waived on bootstrap and zero effective supply. It
+  replaces the implicit credit-position and manual-asset drift entry headroom.
+  `nav::entry_fee_numeraire` and `nav::net_deposit_after_fee` match the program.
+- `SubscribeDirect` (19 bytes) and queued `Subscribe` (27 bytes) append a
+  caller `max_entry_fee_bps`. Legacy 17- and 25-byte payloads read as a zero
+  cap and fail once a vault enables an entry fee. A queued request pins its cap
+  in `Escrow.original_shares`; `Fulfill` rejects a later fee increase.
+- `Deposited` and `SubscribeFulfilled` append `fee_numeraire: u64`. The new
+  `EntryFeeUpdated` event uses discriminator 19.
+
+On vaults with a required JupiterLend position, `RefreshPrices` is limited to
+the curator or a `PRICE` delegate (`vault::PRICE`, or `jupiter_lend::PRICE` on
+Jupiter Earn when every such slot is Earn-only). Delegates prepend their
+readonly `Delegate` PDA at account index 2 with
+`RefreshPrices::into_delegate_instruction` or `into_earn_delegate_instruction`
+(and the `*_with_pyth_pro` variants). Omit it when no live grant exists. The
+previous program rejects the delegate layout, and after the upgrade the bare
+layout fails for non-curators, so keepers need a cutover fallback or curator
+refreshes across the deployment. The CLI's `validate-aum` takes `--delegate`
+or `--earn`. `subscribe`, `redeem-direct` and `crystallize` validate against
+keeper-cached prices on these vaults, as does `fulfill-redeem` for a
+non-curator signer.
 
 ## Program 0.2.0 (`b0fff7b`)
 
