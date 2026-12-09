@@ -3,7 +3,11 @@ use {
         instructions::{SYSTEM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID},
         pda::{ASSOCIATED_TOKEN_PROGRAM_ID, derive_share_mint, derive_vault_authority},
     },
-    earn_vaults_interface::{VaultInstruction, constants::EVENT_PDA, zeropod::U64},
+    earn_vaults_interface::{
+        VaultInstruction,
+        constants::EVENT_PDA,
+        zeropod::{U16, U64},
+    },
     solana_address::Address,
     solana_instruction::{AccountMeta, Instruction},
 };
@@ -34,6 +38,8 @@ pub struct SubscribeDirect {
     pub base_token_program: Address,
     pub amount: u64,
     pub min_shares_out: u64,
+    /// Ceiling on `Vault.entry_fee_bps` in bps; `SubscribeOutputBelowMinimum` if exceeded.
+    pub max_entry_fee_bps: u16,
 }
 
 impl SubscribeDirect {
@@ -43,9 +49,11 @@ impl SubscribeDirect {
 
         let amount = U64::from(self.amount);
         let min_shares_out = U64::from(self.min_shares_out);
+        let max_entry_fee_bps = U16::from(self.max_entry_fee_bps);
         let data = super::encode(&VaultInstruction::SubscribeDirect {
             amount: &amount,
             min_shares_out: &min_shares_out,
+            max_entry_fee_bps: &max_entry_fee_bps,
         });
 
         Instruction {

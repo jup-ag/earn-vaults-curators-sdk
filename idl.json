@@ -754,6 +754,15 @@
             },
             {
               "kind": "structFieldTypeNode",
+              "name": "entryFeeBps",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u16",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
               "name": "reserved",
               "type": {
                 "kind": "arrayTypeNode",
@@ -764,7 +773,7 @@
                 },
                 "count": {
                   "kind": "fixedCountNode",
-                  "value": 48
+                  "value": 46
                 }
               }
             }
@@ -1145,6 +1154,15 @@
             "type": {
               "kind": "numberTypeNode",
               "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "maxEntryFeeBps",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
               "endian": "le"
             }
           }
@@ -2357,6 +2375,15 @@
             "type": {
               "kind": "numberTypeNode",
               "format": "u64",
+              "endian": "le"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "maxEntryFeeBps",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
               "endian": "le"
             }
           }
@@ -4863,6 +4890,24 @@
                   "endian": "le"
                 }
               }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "entryFeeBps",
+              "type": {
+                "kind": "optionTypeNode",
+                "fixed": true,
+                "item": {
+                  "kind": "numberTypeNode",
+                  "format": "u16",
+                  "endian": "le"
+                },
+                "prefix": {
+                  "kind": "numberTypeNode",
+                  "format": "u8",
+                  "endian": "le"
+                }
+              }
             }
           ]
         }
@@ -5703,6 +5748,57 @@
       },
       {
         "kind": "eventNode",
+        "name": "entryFeeUpdated",
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "name": "vault",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "oldBps",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u16",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "newBps",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u16",
+                "endian": "le"
+              }
+            }
+          ]
+        },
+        "discriminators": [
+          {
+            "kind": "constantDiscriminatorNode",
+            "offset": 0,
+            "constant": {
+              "kind": "constantValueNode",
+              "type": {
+                "kind": "bytesTypeNode"
+              },
+              "value": {
+                "kind": "bytesValueNode",
+                "data": "13",
+                "encoding": "base16"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "kind": "eventNode",
         "name": "aumValidated",
         "data": {
           "kind": "structTypeNode",
@@ -5938,6 +6034,15 @@
                 "format": "u64",
                 "endian": "le"
               }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "feeNumeraire",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
             }
           ]
         },
@@ -6026,6 +6131,15 @@
             {
               "kind": "structFieldTypeNode",
               "name": "sharesMinted",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u64",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "feeNumeraire",
               "type": {
                 "kind": "numberTypeNode",
                 "format": "u64",

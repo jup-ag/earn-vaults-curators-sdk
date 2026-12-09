@@ -140,6 +140,8 @@ pub const DEFAULT_TIMELOCK_DELAY: U64 = U64::from_bytes((24_u64 * 60 * 60).to_le
 pub const MAX_INSTANT_REDEEM_FEE_BPS: u16 = 1_000;
 /// Maximum vault-retained fee on settled queued shares (10%).
 pub const MAX_QUEUED_REDEEM_FEE_BPS: u16 = 1_000;
+/// Maximum vault-retained fee on non-bootstrap deposits (10%).
+pub const MAX_ENTRY_FEE_BPS: u16 = 1_000;
 pub const MIN_INSTANT_REDEEM_FEE_BPS: u16 = 50;
 
 /// Cap on the annual streaming `Vault.management_fee_bps` — bounds curator

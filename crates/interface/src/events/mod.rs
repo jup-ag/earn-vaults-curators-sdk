@@ -34,10 +34,12 @@ pub enum VaultEvent {
     AssetPriced,
     FlashMoved,
     FeesClaimed,
+    EntryFeeUpdated,
 }
 
 const _: () = assert!(VaultEvent::FeeAccrued as u8 == 12);
 const _: () = assert!(VaultEvent::FeesClaimed as u8 == 18);
+const _: () = assert!(VaultEvent::EntryFeeUpdated as u8 == 19);
 
 /// Zero-copy event wrapper: `[tag byte][payload]`.
 #[derive(SchemaRead, SchemaWrite)]

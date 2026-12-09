@@ -11,7 +11,7 @@ use {
         error::ReadError,
         io::{Reader, Writer},
     },
-    zeropod::U64,
+    zeropod::{U16, U64},
 };
 
 #[derive(CodamaInstructions)]
@@ -65,6 +65,8 @@ pub enum VaultInstruction<'de> {
         nonce: &'de U64,
         #[codama(type = number(u64))]
         min_shares_out: &'de U64,
+        #[codama(type = number(u16))]
+        max_entry_fee_bps: &'de U16,
     },
     #[codama(account(name = "authority", signer, writable))]
     #[codama(account(name = "delegate"))]
@@ -217,6 +219,8 @@ pub enum VaultInstruction<'de> {
         amount: &'de U64,
         #[codama(type = number(u64))]
         min_shares_out: &'de U64,
+        #[codama(type = number(u16))]
+        max_entry_fee_bps: &'de U16,
     },
     #[codama(account(name = "signer", signer, writable))]
     #[codama(account(name = "vault", writable))]
@@ -281,7 +285,13 @@ pub enum VaultInstruction<'de> {
     #[codama(account(name = "user", signer))]
     /// Empty reports read Core/OCR2 accounts; legacy nonempty reports are
     /// Chainlink frames. A [0, 0, 1] prefix selects the signed Pro envelope in
-    /// `pyth_pro::ProRefreshPayload`. Pro requires a writable user and five
+    /// `pyth_pro::ProRefreshPayload`. An optional initialized (program-owned)
+    /// readonly `Delegate` PDA may precede any Pro, Chainlink, or Core/OCR2
+    /// accounts (required for non-curator signers on vaults carrying a required
+    /// `JupiterLend` position: `vault::PRICE`, or `jupiter_lend::PRICE` on
+    /// `JupiterEarn` for Earn-only slots; also accepted on ungated vaults and
+    /// for curators when that `Delegate` account is initialized — omit it if
+    /// never granted or closed). Pro requires a writable user and five
     /// remaining accounts before the legacy accounts: verifier, storage,
     /// writable treasury, system program, instructions sysvar.
     RefreshPrices {
@@ -383,11 +393,29 @@ unsafe impl<'de, C: Config> SchemaRead<'de, C> for VaultInstruction<'de> {
                 args: <&UpdateVaultArgs as SchemaRead<'de, C>>::get(reader)?,
             },
             2 => Self::CloseVault,
-            3 => Self::Subscribe {
-                amount: <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?,
-                nonce: <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?,
-                min_shares_out: <&U64 as SchemaRead<'de, C>>::get(reader)?,
-            },
+            3 => {
+                static ZERO_U16: U16 = U16::ZERO;
+                let amount = <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?;
+                let nonce = <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?;
+                let min_shares_out = <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?;
+                // Accept 25-byte legacy payloads as a 0-bps fee cap so pre-upgrade
+                // clients stay live on zero-fee vaults and fail closed once a fee is set.
+                let max_entry_fee_bps = match <&U16 as SchemaRead<'de, C>>::get(reader.by_ref()) {
+                    Ok(cap) => cap,
+                    Err(err) => {
+                        if reader.take_byte().is_ok() {
+                            return Err(err);
+                        }
+                        &ZERO_U16
+                    }
+                };
+                Self::Subscribe {
+                    amount,
+                    nonce,
+                    min_shares_out,
+                    max_entry_fee_bps,
+                }
+            }
             4 => Self::Fulfill,
             5 => Self::Claim,
             6 => Self::Cancel,
@@ -413,10 +441,27 @@ unsafe impl<'de, C: Config> SchemaRead<'de, C> for VaultInstruction<'de> {
             15 => Self::PriceOpaque {
                 args: <&PriceOpaqueArgs as SchemaRead<'de, C>>::get(reader)?,
             },
-            16 => Self::SubscribeDirect {
-                amount: <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?,
-                min_shares_out: <&U64 as SchemaRead<'de, C>>::get(reader)?,
-            },
+            16 => {
+                static ZERO_U16: U16 = U16::ZERO;
+                let amount = <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?;
+                let min_shares_out = <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?;
+                // Accept 17-byte legacy payloads as a 0-bps fee cap so pre-upgrade
+                // clients stay live on zero-fee vaults and fail closed once a fee is set.
+                let max_entry_fee_bps = match <&U16 as SchemaRead<'de, C>>::get(reader.by_ref()) {
+                    Ok(cap) => cap,
+                    Err(err) => {
+                        if reader.take_byte().is_ok() {
+                            return Err(err);
+                        }
+                        &ZERO_U16
+                    }
+                };
+                Self::SubscribeDirect {
+                    amount,
+                    min_shares_out,
+                    max_entry_fee_bps,
+                }
+            }
             17 => Self::CrystallizeFees,
             18 => Self::RedeemDirect {
                 shares: <&U64 as SchemaRead<'de, C>>::get(reader.by_ref())?,
@@ -475,10 +520,12 @@ unsafe impl<C: Config> SchemaWrite<C> for VaultInstruction<'_> {
                 amount,
                 nonce,
                 min_shares_out,
+                max_entry_fee_bps,
             } => {
                 <&U64 as SchemaWrite<C>>::size_of(amount)?
                     + <&U64 as SchemaWrite<C>>::size_of(nonce)?
                     + <&U64 as SchemaWrite<C>>::size_of(min_shares_out)?
+                    + <&U16 as SchemaWrite<C>>::size_of(max_entry_fee_bps)?
             }
             Self::ProtocolCPI { data } => <&[u8] as SchemaWrite<C>>::size_of(data)?,
             Self::RefreshPrices { reports } => <&[u8] as SchemaWrite<C>>::size_of(reports)?,
@@ -501,9 +548,11 @@ unsafe impl<C: Config> SchemaWrite<C> for VaultInstruction<'_> {
             Self::SubscribeDirect {
                 amount,
                 min_shares_out,
+                max_entry_fee_bps,
             } => {
                 <&U64 as SchemaWrite<C>>::size_of(amount)?
                     + <&U64 as SchemaWrite<C>>::size_of(min_shares_out)?
+                    + <&U16 as SchemaWrite<C>>::size_of(max_entry_fee_bps)?
             }
             Self::RedeemDirect { shares, min_out } => {
                 <&U64 as SchemaWrite<C>>::size_of(shares)?
@@ -539,10 +588,12 @@ unsafe impl<C: Config> SchemaWrite<C> for VaultInstruction<'_> {
                 amount,
                 nonce,
                 min_shares_out,
+                max_entry_fee_bps,
             } => {
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), amount)?;
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), nonce)?;
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), min_shares_out)?;
+                <&U16 as SchemaWrite<C>>::write(writer.by_ref(), max_entry_fee_bps)?;
             }
             Self::ProtocolCPI { data } => {
                 <&[u8] as SchemaWrite<C>>::write(writer.by_ref(), data)?;
@@ -573,9 +624,11 @@ unsafe impl<C: Config> SchemaWrite<C> for VaultInstruction<'_> {
             Self::SubscribeDirect {
                 amount,
                 min_shares_out,
+                max_entry_fee_bps,
             } => {
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), amount)?;
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), min_shares_out)?;
+                <&U16 as SchemaWrite<C>>::write(writer.by_ref(), max_entry_fee_bps)?;
             }
             Self::RedeemDirect { shares, min_out } => {
                 <&U64 as SchemaWrite<C>>::write(writer.by_ref(), shares)?;

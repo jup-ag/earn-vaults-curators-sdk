@@ -29,7 +29,14 @@ drift layout does require migration; see the [compatibility notes](../../docs/co
 
 Set a manual asset's drift cap with `update-vault --curator KEYPAIR
 --asset-index N --asset-max-drift-bps BPS` (1..=200, default 200). Revalidate AUM
-after changing it. Deposit headroom uses the largest active manual row cap.
+after changing it. The cap bounds delegate `PriceOpaque` moves on the row;
+deposit fees are set separately with `--entry-fee-bps`.
+
+Set `update-vault --entry-fee-bps BPS` (0..=1000, default 0) to retain a fee on
+non-bootstrap deposits. It requires `queued_redeem_fee_bps >= entry_fee_bps`
+and, when instant redemption is enabled, `instant_redeem_fee_bps >= entry_fee_bps`.
+Existing vaults read zero without migration. Set it only after the program
+upgrade, pausing `Subscribe` first if a vault needs a nonzero fee across it.
 
 Set `--max-aum <micro-numeraire>` on `init-vault` or `update-vault` to cap
 post-deposit AUM. Initialization defaults to zero (uncapped). For updates,
@@ -104,21 +111,29 @@ For direct settlement, pass `subscribe --min-shares-out <raw-shares>` or
 `redeem-direct --min-out <raw-base-tokens>` to bound the output. Both default
 to zero (unbounded); use a minimum derived from your quote and slippage
 tolerance for protection against execution-time price or fee changes.
+`subscribe --max-entry-fee-bps <bps>` (default `0`) caps the entry fee accepted
+on direct deposits (`SubscribeOutputBelowMinimum` if exceeded).
 If the vault has a required JupiterLend position, the CLI uses the keeper's
 cached prices. The keeper refreshes prices and then re-attests the position
 before direct settlement.
+On those vaults only the curator or a `PRICE` delegate may refresh prices: a
+delegate keeper runs `validate-aum --signer KEYPAIR --delegate` (`vault::PRICE`)
+or `--earn` (`jupiter_lend::PRICE` on Jupiter Earn).
 
-Both direct instructions now encode 17 bytes (tag, input, minimum), replacing
-the previous 9-byte encoding. Coordinate the program upgrade with every
-client: old payloads are rejected by the updated program.
+`SubscribeDirect` encodes 19 bytes (tag, amount, `min_shares_out`,
+`max_entry_fee_bps`). The program reads 17-byte legacy payloads as a 0-bps cap,
+which fails once a vault enables `entry_fee_bps`. `RedeemDirect` encodes 17
+bytes (tag, shares, `min_out`).
 
 Queued `redeem --min-out <raw-base-tokens>` pins the state file's base mint and
 requires the same minimum tokens-per-share rate on every partial fill. The
-Rust SDK's queued `Subscribe` accepts `min_shares_out`, enforced at fulfillment.
-Zero opts out of the output bound; redemption still pins the payout mint.
+Rust SDK's queued `Subscribe` accepts `min_shares_out` (enforced at fulfillment)
+and `max_entry_fee_bps` (27 bytes; 25-byte legacy payloads default to `0`,
+enforced at enqueue and pinned through fulfillment). Zero `min_shares_out` opts
+out of the output bound; redemption still pins the payout mint.
 
-Queued request formats also change: `Subscribe` is 25 bytes (tag, amount,
-nonce, minimum shares); `Redeem` is 57 bytes (tag, shares, nonce, minimum tokens,
+Queued request formats also change: `Subscribe` is 27 bytes (tag, amount,
+nonce, minimum shares, maximum entry fee); `Redeem` is 57 bytes (tag, shares, nonce, minimum tokens,
 payout mint). `Escrow` retains discriminator 3 and the same PDA, with its
 102-byte header followed by `min_out`, `original_shares`, and `payout_mint`
 (150 bytes total). Update account consumers for the extended layout.

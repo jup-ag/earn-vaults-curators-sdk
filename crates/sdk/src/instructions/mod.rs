@@ -65,3 +65,5 @@ const TOKEN_PROGRAM_ID: Address =
 const TOKEN_2022_PROGRAM_ID: Address =
     Address::from_str_const("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM_PROGRAM_ID: Address = Address::from_str_const("11111111111111111111111111111111");
+const JUPITER_EARN_PROGRAM_ID: Address =
+    Address::from_str_const("jup3YeL8QhtSx1e253b2FDvsMNC87fDrgQZivbrndc9");

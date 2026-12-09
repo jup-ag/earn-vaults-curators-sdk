@@ -56,9 +56,7 @@ impl PriceOpaque {
     /// Only an enabled, non-debt, lender-only JupiterLend position is allowed;
     /// the same delegate drift, bootstrap, pause, and flash guards apply.
     pub fn into_earn_instruction(self) -> Instruction {
-        const JUPITER_EARN_PROGRAM_ID: Address =
-            Address::from_str_const("jup3YeL8QhtSx1e253b2FDvsMNC87fDrgQZivbrndc9");
-        self.into_instruction_for(&JUPITER_EARN_PROGRAM_ID, 0)
+        self.into_instruction_for(&super::JUPITER_EARN_PROGRAM_ID, 0)
     }
 
     fn into_instruction_for(self, protocol_id: &Address, expected_balance: u64) -> Instruction {
@@ -145,9 +143,11 @@ mod tests {
             value: 42,
         };
         let mut expected = build().into_instruction();
-        let earn = Address::from_str_const("jup3YeL8QhtSx1e253b2FDvsMNC87fDrgQZivbrndc9");
-        expected.accounts[1].pubkey =
-            derive_protocol_delegate(&build().vault, &build().signer, &earn);
+        expected.accounts[1].pubkey = derive_protocol_delegate(
+            &build().vault,
+            &build().signer,
+            &super::super::JUPITER_EARN_PROGRAM_ID,
+        );
         assert_eq!(build().into_earn_instruction(), expected);
     }
 }

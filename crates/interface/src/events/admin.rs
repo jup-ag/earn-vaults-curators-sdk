@@ -2,7 +2,7 @@ use {
     codama_macros::CodamaEvent,
     solana_address::Address,
     wincode::{SchemaRead, SchemaWrite},
-    zeropod::{I64, U64},
+    zeropod::{I64, U16, U64},
 };
 
 /// `Paused.kind`: the vault-flow mask (`Vault.paused`, `Pause` bits).
@@ -88,4 +88,17 @@ pub struct FeesClaimed {
     /// Fee shares transferred to the claimant.
     #[codama(type = number(u64))]
     pub shares: U64,
+}
+
+// VaultEvent::EntryFeeUpdated = 19.
+#[derive(SchemaRead, SchemaWrite, CodamaEvent)]
+#[codama(discriminator(bytes = [19]))]
+#[wincode(assert_zero_copy)]
+#[repr(C)]
+pub struct EntryFeeUpdated {
+    pub vault: Address,
+    #[codama(type = number(u16))]
+    pub old_bps: U16,
+    #[codama(type = number(u16))]
+    pub new_bps: U16,
 }

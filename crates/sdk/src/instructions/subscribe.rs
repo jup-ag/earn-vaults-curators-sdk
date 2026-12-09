@@ -3,14 +3,19 @@ use {
         instructions::SYSTEM_PROGRAM_ID,
         pda::{derive_escrow, derive_escrow_token_account},
     },
-    earn_vaults_interface::{VaultInstruction, constants::EVENT_PDA, zeropod::U64},
+    earn_vaults_interface::{
+        VaultInstruction,
+        constants::EVENT_PDA,
+        zeropod::{U16, U64},
+    },
     solana_address::Address,
     solana_instruction::{AccountMeta, Instruction},
 };
 
-/// Queue a deposit with a user-signed minimum share output. The minimum is
-/// persisted in a `Escrow` and checked by `Fulfill`; zero opts out.
-/// A request that cannot meet its minimum can be cancelled for a refund.
+/// Queue a deposit with a user-signed minimum share output and entry-fee cap.
+/// Both are checked on-chain (`SubscribeOutputBelowMinimum` on violation);
+/// zero `min_shares_out` opts out, while zero `max_entry_fee_bps` requires a
+/// zero-fee vault. A request that cannot settle can be cancelled for a refund.
 pub struct Subscribe {
     pub user: Address,
     pub user_token_account: Address,
@@ -21,6 +26,8 @@ pub struct Subscribe {
     pub nonce: u64,
     /// Minimum raw share units to mint at fulfillment, not at enqueue time.
     pub min_shares_out: u64,
+    /// Ceiling on `Vault.entry_fee_bps` in bps; `SubscribeOutputBelowMinimum` if exceeded.
+    pub max_entry_fee_bps: u16,
 }
 
 impl Subscribe {
@@ -31,10 +38,12 @@ impl Subscribe {
         let amount = U64::from(self.amount);
         let nonce = U64::from(self.nonce);
         let min_shares_out = U64::from(self.min_shares_out);
+        let max_entry_fee_bps = U16::from(self.max_entry_fee_bps);
         let data = super::encode(&VaultInstruction::Subscribe {
             amount: &amount,
             nonce: &nonce,
             min_shares_out: &min_shares_out,
+            max_entry_fee_bps: &max_entry_fee_bps,
         });
 
         Instruction {

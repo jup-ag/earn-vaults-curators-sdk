@@ -16,6 +16,10 @@ pub struct Deposited {
     pub amount: U64,
     #[codama(type = number(u64))]
     pub shares_minted: U64,
+    /// Vault-retained entry fee in numéraire micro-units (rounded down);
+    /// zero on queued `Claim` since `SubscribeFulfilled` already recorded it.
+    #[codama(type = number(u64))]
+    pub fee_numeraire: U64,
 }
 
 // VaultEvent::SubscribeRequested = 2.
@@ -40,6 +44,9 @@ pub struct SubscribeFulfilled {
     pub amount: U64,
     #[codama(type = number(u64))]
     pub shares_minted: U64,
+    /// Vault-retained entry fee in numéraire micro-units (rounded down).
+    #[codama(type = number(u64))]
+    pub fee_numeraire: U64,
 }
 
 // VaultEvent::SubscribeCancelled = 4.

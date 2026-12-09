@@ -296,6 +296,10 @@ pub struct UpdateVaultArgs {
     /// the cap (unlike `max_deposit`, where `0` disables deposits).
     #[codama(type = option(number(u64, le), fixed))]
     pub max_aum: PodOption<U64>,
+    /// Vault-retained fee on non-bootstrap deposits; `Some(0)` disables, capped
+    /// at `MAX_ENTRY_FEE_BPS` (1,000 bps).
+    #[codama(type = option(number(u16, le), fixed))]
+    pub entry_fee_bps: PodOption<U16>,
 }
 
 impl ZcValidate for UpdateVaultArgs {
@@ -323,6 +327,7 @@ impl ZcValidate for UpdateVaultArgs {
         ZcValidate::validate_ref(&value.max_aum_staleness_seconds)?;
         ZcValidate::validate_ref(&value.queued_redeem_fee_bps)?;
         ZcValidate::validate_ref(&value.max_aum)?;
+        ZcValidate::validate_ref(&value.entry_fee_bps)?;
         Ok(())
     }
 }

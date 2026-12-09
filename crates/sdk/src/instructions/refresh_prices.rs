@@ -1,5 +1,6 @@
 use {
-    crate::SdkErrors,
+    super::JUPITER_EARN_PROGRAM_ID,
+    crate::{SdkErrors, pda::derive_protocol_delegate},
     earn_vaults_interface::{
         VaultInstruction,
         constants::{CHAINLINK_VERIFIER_ID, MAX_SIGNED_REPORT_LEN},
@@ -62,11 +63,70 @@ impl RefreshPrices {
     /// the unsigned payload. Fetch `treasury` from Pyth's canonical storage;
     /// the verifier authenticates it. Core/OCR2 accounts and Chainlink reports
     /// on `self` can participate in the same composed refresh.
+    ///
+    /// Use [`Self::into_delegate_instructions_with_pyth_pro`] or
+    /// [`Self::into_earn_delegate_instructions_with_pyth_pro`] when a
+    /// non-curator `PRICE` delegate refreshes a vault carrying a required
+    /// `JupiterLend` position.
     pub fn into_instructions_with_pyth_pro(
         self,
         message: &[u8],
         treasury: Address,
         first_instruction_index: u16,
+    ) -> Result<[Instruction; 2], SdkErrors> {
+        self.into_instructions_with_pyth_pro_and_delegate(
+            message,
+            treasury,
+            first_instruction_index,
+            None,
+        )
+    }
+
+    /// Pyth Pro refresh authorized by a vault-internal `vault::PRICE` delegate.
+    /// The derived `Delegate` PDA must exist on-chain (initialized and
+    /// program-owned); omit it via [`Self::into_instructions_with_pyth_pro`]
+    /// when no live grant exists (e.g. an ungated vault without a grant, or a
+    /// curator without a delegate PDA).
+    pub fn into_delegate_instructions_with_pyth_pro(
+        self,
+        message: &[u8],
+        treasury: Address,
+        first_instruction_index: u16,
+    ) -> Result<[Instruction; 2], SdkErrors> {
+        let delegate = derive_protocol_delegate(&self.vault, &self.user, &crate::ID);
+        self.into_instructions_with_pyth_pro_and_delegate(
+            message,
+            treasury,
+            first_instruction_index,
+            Some(delegate),
+        )
+    }
+
+    /// Pyth Pro refresh authorized by a scoped `jupiter_lend::PRICE` delegate on
+    /// Jupiter Earn (only for vaults whose required `JupiterLend` slot is
+    /// Earn-only). The derived `Delegate` PDA must exist on-chain; omit it via
+    /// [`Self::into_instructions_with_pyth_pro`] when no live grant exists.
+    pub fn into_earn_delegate_instructions_with_pyth_pro(
+        self,
+        message: &[u8],
+        treasury: Address,
+        first_instruction_index: u16,
+    ) -> Result<[Instruction; 2], SdkErrors> {
+        let delegate = derive_protocol_delegate(&self.vault, &self.user, &JUPITER_EARN_PROGRAM_ID);
+        self.into_instructions_with_pyth_pro_and_delegate(
+            message,
+            treasury,
+            first_instruction_index,
+            Some(delegate),
+        )
+    }
+
+    fn into_instructions_with_pyth_pro_and_delegate(
+        self,
+        message: &[u8],
+        treasury: Address,
+        first_instruction_index: u16,
+        delegate: Option<Address>,
     ) -> Result<[Instruction; 2], SdkErrors> {
         use earn_vaults_interface::pyth_pro::*;
         let payload = message_payload(message)
@@ -93,12 +153,17 @@ impl RefreshPrices {
         let mut accounts = vec![
             AccountMeta::new(self.vault, false),
             AccountMeta::new(self.user, true),
+        ];
+        if let Some(delegate) = delegate {
+            accounts.push(AccountMeta::new_readonly(delegate, false));
+        }
+        accounts.extend([
             AccountMeta::new_readonly(PROGRAM_ID, false),
             AccountMeta::new_readonly(STORAGE_ID, false),
             AccountMeta::new(treasury, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
             AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR_ID, false),
-        ];
+        ]);
         if let Some(c) = self.chainlink {
             accounts.extend([
                 AccountMeta::new_readonly(CHAINLINK_VERIFIER_ID, false),
@@ -140,7 +205,37 @@ impl RefreshPrices {
         ])
     }
 
+    /// Permissionless (or curator-signed) price refresh. On a vault with a
+    /// required `JupiterLend` position, non-curator delegates must use
+    /// [`Self::into_delegate_instruction`] or
+    /// [`Self::into_earn_delegate_instruction`].
     pub fn into_instruction(self) -> Result<Instruction, SdkErrors> {
+        self.into_instruction_with_delegate(None)
+    }
+
+    /// Price refresh authorized by a vault-internal `vault::PRICE` delegate.
+    /// The derived `Delegate` PDA must exist on-chain (initialized and
+    /// program-owned); omit it via [`Self::into_instruction`] when no live
+    /// grant exists (e.g. an ungated vault without a grant, or a curator
+    /// without a delegate PDA).
+    pub fn into_delegate_instruction(self) -> Result<Instruction, SdkErrors> {
+        let delegate = derive_protocol_delegate(&self.vault, &self.user, &crate::ID);
+        self.into_instruction_with_delegate(Some(delegate))
+    }
+
+    /// Price refresh authorized by a scoped `jupiter_lend::PRICE` delegate on
+    /// Jupiter Earn (only for vaults whose required `JupiterLend` slot is
+    /// Earn-only). The derived `Delegate` PDA must exist on-chain; omit it via
+    /// [`Self::into_instruction`] when no live grant exists.
+    pub fn into_earn_delegate_instruction(self) -> Result<Instruction, SdkErrors> {
+        let delegate = derive_protocol_delegate(&self.vault, &self.user, &JUPITER_EARN_PROGRAM_ID);
+        self.into_instruction_with_delegate(Some(delegate))
+    }
+
+    fn into_instruction_with_delegate(
+        self,
+        delegate: Option<Address>,
+    ) -> Result<Instruction, SdkErrors> {
         if self.price_updates.is_empty() && self.chainlink.is_none() {
             return Err(SdkErrors::InvalidArgs("nothing to refresh"));
         }
@@ -157,6 +252,9 @@ impl RefreshPrices {
             AccountMeta::new(self.vault, false),
             AccountMeta::new_readonly(self.user, true),
         ];
+        if let Some(delegate) = delegate {
+            accounts.push(AccountMeta::new_readonly(delegate, false));
+        }
         // The verifier accounts sit in front of the Pyth ones, and only when a
         // report is present — a Pyth-only refresh carries no Chainlink plumbing.
         if let Some(c) = &self.chainlink {
@@ -281,5 +379,43 @@ mod tests {
                 .into_instructions_with_pyth_pro(&message, treasury, 0)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn delegate_helpers_insert_expected_pda_before_price_accounts() {
+        let r = refresh();
+        let vault_delegate = derive_protocol_delegate(&r.vault, &r.user, &crate::ID);
+        let earn_delegate = derive_protocol_delegate(&r.vault, &r.user, &JUPITER_EARN_PROGRAM_ID);
+
+        let ix = refresh().into_delegate_instruction().unwrap();
+        assert_eq!(ix.accounts.len(), 4);
+        assert_eq!(ix.accounts[2].pubkey, vault_delegate);
+        assert!(!ix.accounts[2].is_signer && !ix.accounts[2].is_writable);
+
+        let ix = refresh().into_earn_delegate_instruction().unwrap();
+        assert_eq!(ix.accounts.len(), 4);
+        assert_eq!(ix.accounts[2].pubkey, earn_delegate);
+        assert!(!ix.accounts[2].is_signer && !ix.accounts[2].is_writable);
+
+        let mut message = vec![0u8; 106];
+        message[..4].copy_from_slice(&SOLANA_MAGIC.to_le_bytes());
+        message[100..102].copy_from_slice(&4u16.to_le_bytes());
+        message[102..].copy_from_slice(&PAYLOAD_MAGIC.to_le_bytes());
+        let treasury = Address::new_from_array([7; 32]);
+
+        let [ed, ix] = refresh()
+            .into_delegate_instructions_with_pyth_pro(&message, treasury, 2)
+            .unwrap();
+        assert_eq!(ed.program_id, ED25519_PROGRAM_ID);
+        assert_eq!(ix.accounts[2].pubkey, vault_delegate);
+        assert_eq!(ix.accounts[3].pubkey, PROGRAM_ID);
+        assert_eq!(ix.accounts[4].pubkey, STORAGE_ID);
+        assert_eq!(ix.accounts[5].pubkey, treasury);
+
+        let [_, earn_ix] = refresh()
+            .into_earn_delegate_instructions_with_pyth_pro(&message, treasury, 2)
+            .unwrap();
+        assert_eq!(earn_ix.accounts[2].pubkey, earn_delegate);
+        assert_eq!(earn_ix.accounts[3].pubkey, PROGRAM_ID);
     }
 }

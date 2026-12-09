@@ -2,8 +2,8 @@
 
 Rust SDK and CLI for earn vault curators.
 
-Synced with earn vault program 0.2.0 at commit
-[`b0fff7b`](https://github.com/jup-ag/earn-vaults-programs/commit/b0fff7bce39b37641bbfd55b7329aa38fa7f46b8).
+Synced with the unreleased earn vault program 0.2.1 at commit
+[`0e50b53`](https://github.com/jup-ag/earn-vaults-programs/commit/0e50b5360177695b41bd213eb8f44a04de96b410).
 
 - [Changelog](CHANGELOG.md)
 - [CLI usage](crates/cli/README.md)

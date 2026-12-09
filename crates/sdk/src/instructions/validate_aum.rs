@@ -10,8 +10,11 @@ use {
 /// Takes **no price accounts**: every priced asset values off the reading
 /// [`RefreshPrices`] cached on its row, and `validate_aum` re-runs the same
 /// freshness/confidence gate — so a row nobody refreshed inside its window fails
-/// the whole AUM closed. Bundle `RefreshPrices` ahead of this in the same
-/// transaction to price AUM off readings taken this slot.
+/// the whole AUM closed. On ungated vaults, bundle `RefreshPrices` ahead of this
+/// in the same transaction to price AUM off readings taken this slot; on vaults
+/// with a required `JupiterLend` position, only the curator or a `PRICE`
+/// delegate may refresh prices, and permissionless callers validate against the
+/// keeper's cached prices.
 ///
 /// `custody_token_accounts` is one vault-owned token account per `PRICE_IN_AUM`
 /// asset row, **in row order** — each is pinned to the row's canonical custody
