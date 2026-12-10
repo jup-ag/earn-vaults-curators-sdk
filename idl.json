@@ -6,7 +6,7 @@
     "kind": "programNode",
     "name": "earnVaults",
     "publicKey": "JUPVau1tSdENvv7KCwFY6Geer1a442q9mAfmaRXm83g",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "accounts": [
       {
         "kind": "accountNode",

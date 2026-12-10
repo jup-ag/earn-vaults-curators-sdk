@@ -1,8 +1,8 @@
 # Compatibility notes
 
-Synced with earn vault program commit `0e50b5360177695b41bd213eb8f44a04de96b410`.
+Synced with earn vault program commit `94f210f2d5c17830d86bc70ecb0b729fccc9a621`.
 
-## Unreleased program 0.2.1 (`0e50b53`)
+## Unreleased program 0.2.1 (`94f210f`)
 
 This SDK targets the upcoming 0.2.1 upgrade; mainnet still runs 0.2.0
 (`b0fff7b`). Its new payloads and delegate refresh layout need the upgraded
